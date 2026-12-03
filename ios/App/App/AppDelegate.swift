@@ -2,8 +2,7 @@ import UIKit
 import Capacitor
 import AVFoundation
 
-@UIApplicationMain
-class AppDelegate: UIResponder, UIApplicationDelegate {
+class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         configureAudioSession()
@@ -57,15 +56,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     // URL opens and Universal Link / Handoff activities are delivered to the
-    // SceneDelegate under the scene lifecycle, not here — see SceneDelegate.swift.
+    // SwiftUI scene under the scene lifecycle, not here — see App.swift.
 
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        let config = UISceneConfiguration(name: "Default Configuration",
+        let config = UISceneConfiguration(name: nil,
                                           sessionRole: connectingSceneSession.role)
         config.delegateClass = SceneDelegate.self
         return config
     }
 
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        ApplicationDelegateProxy.shared.application(application, supportedInterfaceOrientationsFor: window)
+    }
 }

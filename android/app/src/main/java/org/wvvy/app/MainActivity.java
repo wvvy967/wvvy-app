@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 
+import androidx.activity.EdgeToEdge;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
@@ -17,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         // Android needs it registered explicitly before the bridge starts.
         registerPlugin(WvvyPlayerPlugin.class);
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
 
         // Android 13+ hides the media-playback notification — and with it the only
         // way to pause/stop background audio from outside the app — unless

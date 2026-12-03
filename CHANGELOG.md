@@ -2,6 +2,10 @@
 
 What's changed in the WVVY app.
 
+## 1.0.5 (December 2, 2026)
+
+- **Up to date with the latest iOS and Android.** Rebuilt on a newer app platform, so WVVY stays in step with current iPhones and Android phones.
+
 ## 1.0.4 (November 21, 2026)
 
 - Stability improvements.

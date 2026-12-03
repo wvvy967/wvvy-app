@@ -1,7 +1,7 @@
 {
   "name": "wvvy-app",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "scripts": {
     "#Core": "Web development and build",
@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@capacitor/assets": "^4.0.0",
-    "@capacitor/cli": "^8.4.2",
+    "@capacitor/cli": "^9.0.0",
     "@eslint/js": "^10.0.1",
     "@katama-labs/vite-pwa-sveltekit": "^2.0.0",
     "@sveltejs/adapter-static": "^4.0.0",
@@ -83,16 +83,16 @@
     "vitest": "^5.0.3"
   },
   "dependencies": {
-    "@capacitor/android": "^8.4.2",
-    "@capacitor/app": "^8.1.1",
-    "@capacitor/browser": "^8.0.4",
-    "@capacitor/core": "^8.4.2",
-    "@capacitor/ios": "^8.4.2",
-    "@capacitor/network": "^8.0.1",
-    "@capacitor/splash-screen": "^8.0.2",
-    "@capacitor/status-bar": "^8.0.3",
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/app": "^9.0.0",
+    "@capacitor/browser": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/network": "^9.0.0",
+    "@capacitor/splash-screen": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.0",
     "@lucide/svelte": "^1.25.0",
-    "capacitor-plugin-system-volume": "^0.4.1"
+    "capacitor-plugin-system-volume": "^0.5.0"
   },
   "overrides": {
     "native-run": "npm:@katamalabs/native-run@^2.0.5"
