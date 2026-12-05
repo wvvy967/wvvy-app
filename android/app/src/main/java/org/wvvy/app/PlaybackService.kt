@@ -8,6 +8,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
@@ -15,6 +16,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.android.gms.cast.framework.CastContext
+import android.os.Bundle
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -57,6 +59,14 @@ class PlaybackService : MediaSessionService() {
     private var metadataPoll: Runnable? = null
     private var lastMetadataKey: String? = null
     private val metadataIntervalMs = 15_000L
+
+    // Reconnect lives here, in the always-alive service, not in the webview: once the
+    // app is backgrounded or swiped away the JS engine (and the plugin) may be frozen
+    // or gone, and ExoPlayer does not retry a fatal source error on its own. Same
+    // budget as iOS and the web engine: 6 attempts at min(2^n, 10)s ≈ 35s.
+    private var reconnectAttempts = 0
+    private var reconnectRunnable: Runnable? = null
+    private val maxReconnectAttempts = 6
 
     override fun onCreate() {
         super.onCreate()
@@ -111,15 +121,40 @@ class PlaybackService : MediaSessionService() {
     private val pollListener =
         object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) startMetadataPolling()
+                if (isPlaying) {
+                    reconnectAttempts = 0
+                    clearFailure()
+                    startMetadataPolling()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // A live Icecast stream never legitimately ends — ENDED while the
+                // listener still wants audio is the server closing the socket.
+                if (playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady) {
+                    scheduleReconnect()
+                    return
+                }
                 // Only a true stop clears the poll; STATE_BUFFERING during a
                 // reconnect must not, or the lock screen would freeze on every blip.
-                if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                // Nor does the IDLE that follows an error we're recovering from.
+                if (reconnectRunnable == null &&
+                    (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)
+                ) {
                     stopMetadataPolling()
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (currentPlayer.playWhenReady) scheduleReconnect()
+            }
+
+            override fun onPlayWhenReadyChanged(
+                playWhenReady: Boolean,
+                reason: Int,
+            ) {
+                // The listener stopped (app, notification, headset): abandon recovery.
+                if (!playWhenReady) cancelReconnect()
             }
 
             override fun onMediaItemTransition(
@@ -131,6 +166,65 @@ class PlaybackService : MediaSessionService() {
                 if (mediaItem != null && currentPlayer.isPlaying) startMetadataPolling()
             }
         }
+
+    // MARK: - Reconnect
+
+    private fun scheduleReconnect() {
+        // The Cast receiver does its own recovery; only the local player needs this.
+        if (currentPlayer !== exoPlayer || reconnectRunnable != null) return
+        if (reconnectAttempts >= maxReconnectAttempts) {
+            giveUp()
+            return
+        }
+        val delay = minOf(1000L shl reconnectAttempts, 10_000L)
+        reconnectAttempts++
+        val r =
+            Runnable {
+                reconnectRunnable = null
+                val item = exoPlayer.currentMediaItem ?: return@Runnable
+                if (!exoPlayer.playWhenReady) return@Runnable
+                // Fresh nocache value so we don't resume a stale buffered response;
+                // buildUpon() keeps the metadata and the poll-config extras.
+                exoPlayer.setMediaItem(item.buildUpon().setUri(freshUri(item)).build())
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        reconnectRunnable = r
+        mainHandler.postDelayed(r, delay)
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    private fun giveUp() {
+        cancelReconnect()
+        reconnectAttempts = 0
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        stopMetadataPolling()
+        // The plugin turns this into a `failed` state for the JS mirror, so the app
+        // shows "off air" instead of a spinner when it's next opened.
+        mediaSession?.setSessionExtras(Bundle().apply { putString(EXTRA_FAILED, OFF_AIR_MESSAGE) })
+    }
+
+    private fun clearFailure() {
+        if (mediaSession?.sessionExtras?.containsKey(EXTRA_FAILED) == true) {
+            mediaSession?.setSessionExtras(Bundle.EMPTY)
+        }
+    }
+
+    private fun freshUri(item: MediaItem): Uri {
+        val uri = item.localConfiguration?.uri ?: return Uri.EMPTY
+        val b = uri.buildUpon().clearQuery()
+        for (name in uri.queryParameterNames) {
+            if (name == "nocache") continue
+            for (v in uri.getQueryParameters(name)) b.appendQueryParameter(name, v)
+        }
+        b.appendQueryParameter("nocache", (0 until 1_000_000).random().toString())
+        return b.build()
+    }
 
     // MARK: - Metadata polling
 
@@ -224,6 +318,9 @@ class PlaybackService : MediaSessionService() {
      */
     private fun setCurrentPlayer(player: Player) {
         if (player === currentPlayer) return
+        // A pending local reconnect must not fight the Cast player (or vice versa).
+        cancelReconnect()
+        reconnectAttempts = 0
         val previous = currentPlayer
         val item = previous.currentMediaItem
         val playWhenReady = previous.playWhenReady
@@ -258,6 +355,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        cancelReconnect()
         stopMetadataPolling()
         metadataExecutor.shutdownNow()
         currentPlayer.removeListener(pollListener)
@@ -278,5 +376,9 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_NOWPLAYING_URL = "wvvy.nowPlayingUrl"
         const val EXTRA_STATION_NAME = "wvvy.stationName"
         const val EXTRA_STATION_DESC = "wvvy.stationDesc"
+
+        // Session extra set when the reconnect budget runs out; carries the message.
+        const val EXTRA_FAILED = "wvvy.failed"
+        const val OFF_AIR_MESSAGE = "station appears to be off air — try again later"
     }
 }

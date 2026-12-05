@@ -1,8 +1,17 @@
 # Native recovery: making playback outlive the webview
 
-Status: **design / proposed.** Nothing here is built yet. This doc is the plan for
-closing one architectural gap in the native audio engine; the shipped behaviour is
-described in [native-audio.md](native-audio.md), which this builds on.
+Status: **implemented (December 2026), awaiting device validation.** Built in
+response to listener reports that the app "stops playing after a while". All
+three steps below landed together, plus iOS handling the design didn't cover:
+audio-session interruptions (calls, Siri: stop, then resume when the system says
+`shouldResume`), `oldDeviceUnavailable` route changes (headphones / car Bluetooth
+lost), media-services resets, `NWPathMonitor` (wait for the network rather than
+burning attempts offline), and a `beginBackgroundTask` while reconnecting — iOS
+suspends a backgrounded audio app as soon as audio stops flowing, which would
+freeze the native timer too. JS-mirror events are `playing` / `buffering` /
+`reconnecting` / `stopped` / `failed`. The design below is kept as the rationale;
+the validation list is still the acceptance test. The shipped behaviour before
+this is described in [native-audio.md](native-audio.md).
 
 ## The gap
 

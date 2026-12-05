@@ -25,9 +25,8 @@ public class WvvyPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
                 "message": message ?? ""
             ])
         }
-        p.onRemoteCommand = { [weak self] command in
-            self?.notifyListeners("remoteCommand", data: ["command": command])
-        }
+        // No `remoteCommand` events on iOS any more: WvvyPlayer actuates lock-screen
+        // and headset controls itself and reports the result as a state change.
         return p
     }()
 

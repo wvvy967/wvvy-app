@@ -2,6 +2,12 @@
 
 What's changed in the WVVY app.
 
+## 1.0.6 (December 5, 2026)
+
+- **Keeps playing, for real.** If the stream drops while your phone is locked or in your pocket, WVVY now reconnects on its own instead of going quiet until you open the app.
+- **Picks up after a call.** A phone call or Siri pauses the stream, and it comes back when they're done.
+- **Stops when your headphones do.** Unplug your headphones or leave the car's Bluetooth and the stream stops instead of carrying on through the phone speaker. Play/pause on your headphones now works too.
+
 ## 1.0.5 (December 2, 2026)
 
 - **Up to date with the latest iOS and Android.** Rebuilt on a newer app platform, so WVVY stays in step with current iPhones and Android phones.

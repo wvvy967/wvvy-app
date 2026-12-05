@@ -36,7 +36,20 @@ class WvvyPlayerPlugin : Plugin() {
 
     override fun load() {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future =
+            MediaController.Builder(context, token)
+                .setListener(
+                    object : MediaController.Listener {
+                        // PlaybackService ran out of reconnect attempts.
+                        override fun onExtrasChanged(
+                            controller: MediaController,
+                            extras: Bundle,
+                        ) {
+                            val message = extras.getString(PlaybackService.EXTRA_FAILED) ?: return
+                            notifyListeners("stateChange", JSObject().put("state", "failed").put("message", message))
+                        }
+                    },
+                ).buildAsync()
         controllerFuture = future
         future.addListener(
             {
@@ -52,11 +65,11 @@ class WvvyPlayerPlugin : Plugin() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) = emitState()
 
+            // PlaybackService does the recovering (it outlives this webview); this only
+            // tells the JS mirror so the UI says "reconnecting…". Emitting `error`
+            // here would start a second, competing retry loop in JS.
             override fun onPlayerError(error: PlaybackException) {
-                notifyListeners(
-                    "stateChange",
-                    JSObject().put("state", "error").put("message", error.message ?: "playback error"),
-                )
+                notifyListeners("stateChange", JSObject().put("state", "reconnecting"))
             }
 
             // The user hit play/pause from the notification, lock screen, or a
@@ -78,9 +91,10 @@ class WvvyPlayerPlugin : Plugin() {
         val c = controller ?: return
         val state =
             when {
-                c.playerError != null -> "error"
+                // Both are drops the service is already reconnecting from.
+                c.playerError != null -> "reconnecting"
+                c.playbackState == Player.STATE_ENDED && c.playWhenReady -> "reconnecting"
                 c.playbackState == Player.STATE_BUFFERING -> "buffering"
-                c.playbackState == Player.STATE_ENDED -> "ended"
                 c.playbackState == Player.STATE_READY && c.isPlaying -> "playing"
                 // idle, or ready-but-paused: not a transition native.ts acts on.
                 else -> return

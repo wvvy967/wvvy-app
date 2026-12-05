@@ -19,16 +19,20 @@ import { NOWPLAYING_API_URL, STATION, storageKeys, streamUrl } from '../station'
 // on-screen slider stay in sync. Hence canSetVolume is false and the app-gain path
 // (setVolume below) goes unused on device; it stays only for parity/tests.
 //
-// The reconnect/backoff state machine below is intentionally parallel to
-// WebPlaybackEngine's: the native plugin is a dumb transport that just reports
-// "playing" / "ended" / "error", and all recovery policy lives here so both
-// engines behave identically. Kept as a separate class for now rather than a
-// shared base so the shipping web path is untouched while this is proven on a
-// device; unify the two once it is. See ./types.ts for the interface contract.
+// Recovery lives in native code, not here. Reconnect/backoff, interruptions and
+// lock-screen transport run in WvvyPlayer.swift and PlaybackService.kt, on native
+// clocks that keep ticking while the app is backgrounded — where this file's
+// setTimeout is frozen (iOS) or the whole webview is gone (Android). Doing it here
+// is what made the stream die in a listener's pocket and never come back. This
+// engine forwards the listener's taps as intent and mirrors the states native
+// reports: `reconnecting` while it recovers, `stopped` when it stopped on its own
+// (remote control, a call, headphones pulled), `failed` when it gave up.
+// See docs/native-recovery.md. The legacy `ended`/`error` states (an older native
+// build) still fall back to the JS retry loop below.
 
 // WvvyPlayer plugin surface — mirrors ios/App/App/WvvyPlayerPlugin.swift.
 interface StateChangeEvent {
-  state: 'playing' | 'buffering' | 'ended' | 'error';
+  state: 'playing' | 'buffering' | 'reconnecting' | 'stopped' | 'failed' | 'ended' | 'error';
   message?: string;
 }
 interface RemoteCommandEvent {
@@ -53,11 +57,16 @@ const WvvyPlayer = registerPlugin<WvvyPlayerPlugin>('WvvyPlayer');
 // engine.
 const MAX_RECONNECT_ATTEMPTS = 6;
 
+const OFFLINE_MESSAGE = 'offline — no network connection';
+
 export class NativePlaybackEngine implements PlaybackEngine {
   private listeners = new Set<PlaybackListener>();
   private pluginHandles: PluginListenerHandle[] = [];
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
+  // Went offline while listening: start again when the network returns, even if
+  // native gave up in the meantime.
+  private resumeOnOnline = false;
 
   private state: PlaybackState = {
     status: 'idle',
@@ -125,9 +134,9 @@ export class NativePlaybackEngine implements PlaybackEngine {
   private async bindPlugin() {
     this.pluginHandles.push(
       await WvvyPlayer.addListener('stateChange', (e) => this.onPluginState(e)),
-      // The lock screen / car head unit call back so this engine stays the single
-      // source of truth for wantPlay — same reason the web engine wires up the
-      // Media Session action handlers.
+      // Android only: its notification / headset controls report back here so the
+      // app reloads with a fresh item. iOS actuates remote commands natively and
+      // reports the result as a stateChange (`playing` / `stopped`) instead.
       await WvvyPlayer.addListener('remoteCommand', (e) => this.onRemoteCommand(e))
     );
   }
@@ -135,8 +144,31 @@ export class NativePlaybackEngine implements PlaybackEngine {
   private onPluginState(e: StateChangeEvent) {
     switch (e.state) {
       case 'playing':
+        this.clearReconnect();
         this.reconnectAttempts = 0;
+        this.resumeOnOnline = false;
+        // Native may have started on its own (lock-screen play, resuming after a
+        // call) — adopt it so the UI shows Stop over live audio.
+        if (!this.state.wantPlay) this.patch({ wantPlay: true });
         this.setStatus('playing');
+        break;
+      case 'reconnecting':
+        // Native owns the retry; don't run a second one here.
+        this.clearReconnect();
+        if (this.state.wantPlay && !this.resumeOnOnline) this.setStatus('reconnecting');
+        break;
+      case 'stopped':
+        this.clearReconnect();
+        this.reconnectAttempts = 0;
+        this.resumeOnOnline = false;
+        if (this.state.wantPlay) this.patch({ wantPlay: false });
+        this.setStatus('idle');
+        break;
+      case 'failed':
+        this.clearReconnect();
+        this.reconnectAttempts = 0;
+        this.patch({ wantPlay: false });
+        this.setStatus('error', this.resumeOnOnline ? OFFLINE_MESSAGE : e.message || 'station appears to be off air — try again later');
         break;
       case 'ended':
       case 'error':
@@ -154,8 +186,10 @@ export class NativePlaybackEngine implements PlaybackEngine {
   // --- Network ---
 
   private handleOnline = () => {
-    if (this.state.error === 'offline — no network connection') this.patch({ error: null });
-    if (this.state.wantPlay) {
+    if (this.state.error === OFFLINE_MESSAGE) this.patch({ error: null });
+    if (this.state.wantPlay || this.resumeOnOnline) {
+      this.resumeOnOnline = false;
+      this.patch({ wantPlay: true });
       this.clearReconnect();
       this.reconnectAttempts = 0;
       void this.start();
@@ -164,7 +198,10 @@ export class NativePlaybackEngine implements PlaybackEngine {
 
   private handleOffline = () => {
     this.clearReconnect();
-    if (this.state.wantPlay) this.setStatus('error', 'offline — no network connection');
+    if (this.state.wantPlay) {
+      this.resumeOnOnline = true;
+      this.setStatus('error', OFFLINE_MESSAGE);
+    }
   };
 
   private clearReconnect() {
@@ -219,7 +256,8 @@ export class NativePlaybackEngine implements PlaybackEngine {
     if (this.state.wantPlay) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       this.patch({ wantPlay: true });
-      this.setStatus('error', 'offline — no network connection');
+      this.resumeOnOnline = true;
+      this.setStatus('error', OFFLINE_MESSAGE);
       return;
     }
     this.patch({ wantPlay: true, error: null });
@@ -231,6 +269,7 @@ export class NativePlaybackEngine implements PlaybackEngine {
     if (!this.state.wantPlay && this.state.status === 'idle') return;
     this.clearReconnect();
     this.reconnectAttempts = 0;
+    this.resumeOnOnline = false;
     this.patch({ wantPlay: false, error: null });
     void WvvyPlayer.stop();
     this.setStatus('idle');
